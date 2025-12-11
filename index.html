@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+    <meta charset="UTF-8">
+    <title>Immunforsvar Strategi</title>
+    <style>
+        body {
+            background-color: #222;
+            color: white;
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 20px;
+        }
+        canvas {
+            background-color: #1a1a1a;
+            border: 2px solid #444;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            cursor: crosshair;
+        }
+        #ui {
+            margin-top: 10px;
+            display: flex;
+            gap: 15px;
+        }
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        /* Fargekoding for knapper */
+        .t-hjelp { background-color: #3498db; color: white; }
+        .b-celle { background-color: #f1c40f; color: black; }
+        .t-dreper { background-color: #9b59b6; color: white; }
+    </style>
+</head>
+<body>
+
+    <h1>Operasjon: Immunforsvar</h1>
+    <p>Beskytt kroppen! Klikk på knappene under for å plassere celler.</p>
+    
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+    <div id="ui">
+        <button class="btn t-hjelp" onclick="selectCell('Thjelp')">T-Hjelpecelle (Radar)</button>
+        <button class="btn b-celle" onclick="selectCell('Bcelle')">B-Celle (Fabrikk)</button>
+        <button class="btn t-dreper" onclick="selectCell('Tdreper')">T-Drepecelle (Soldat)</button>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // Spillvariabler
+    let selectedType = null;
+    const cells = [];
+    const bacteria = [];
+    const antibodies = []; // Antistoffer
+
+    // Konfigurasjon for organer (x, y, bredde, høyde/radius)
+    const organs = {
+        brissel: { x: 350, y: 100, w: 100, h: 60, color: '#e74c3c', label: 'Brissel (Thymus)' },
+        milt: { x: 150, y: 350, r: 50, color: '#8e44ad', label: 'Milt' },
+        lymfeknute: { x: 600, y: 400, r: 40, color: '#2ecc71', label: 'Lymfeknute' }
+    };
+
+    // --- KLASSER ---
+
+    class Cell {
+        constructor(x, y, type) {
+            this.x = x;
+            this.y = y;
+            this.type = type;
+            this.radius = 12;
+            this.activated = false; // B-celler starter som inaktive
+            
+            // Egenskaper basert på type
+            if (type === 'Thjelp') this.color = '#3498db';
+            if (type === 'Bcelle') this.color = '#f1c40f'; // Gul
+            if (type === 'Plasma') this.color = '#e67e22'; // Oransje (Aktivert B-celle)
+            if (type === 'Tdreper') this.color = '#9b59b6';
+        }
+
+        draw() {
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color;
+            ctx.fill();
+            ctx.strokeStyle = 'white';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.closePath();
+
+            // Tegn rekkevidde for T-hjelpere
+            if (this.type === 'Thjelp') {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 100, 0, Math.PI * 2);
+                ctx.strokeStyle = 'rgba(52, 152, 219, 0.2)';
+                ctx.stroke();
+            }
+        }
+
+        update() {
+            // T-dreper celler søker mot bakterier
+            if (this.type === 'Tdreper') {
+                let nearest = getNearestBacteria(this);
+                if (nearest) {
+                    moveTo(this, nearest.x, nearest.y, 1); // Hastighet 1
+                }
+            }
+
+            // B-celler blir til Plasmaceller hvis en T-hjelper er nær og har sett bakterier
+            // (Forenklet logikk: B-celler skyter antistoffer hvis de er "Plasma")
+            if (this.type === 'Plasma') {
+                if (Math.random() < 0.05) { // 5% sjanse per frame for å skyte
+                    antibodies.push(new Antibody(this.x, this.y));
+                }
+            }
+        }
+    }
+
+    class Bacterium {
+        constructor() {
+            // Spawn tilfeldig langs kantene
+            this.x = Math.random() < 0.5 ? 0 : canvas.width;
+            this.y = Math.random() * canvas.height;
+            this.vx = (Math.random() - 0.5) * 2;
+            this.vy = (Math.random() - 0.5) * 2;
+            this.radius = 8;
+            this.color = '#27ae60';
+        }
+
+        draw() {
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color;
+            ctx.fill();
+            // Tegn "pigger" (antigener)
+            ctx.strokeStyle = '#2ecc71';
+            ctx.strokeRect(this.x-10, this.y-10, 20, 20); 
+        }
+
+        update() {
+            this.x += this.vx;
+            this.y += this.vy;
+
+            // Snu hvis de treffer veggen
+            if (this.x < 0 || this.x > canvas.width) this.vx *= -1;
+            if (this.y < 0 || this.y > canvas.height) this.vy *= -1;
+        }
+    }
+
+    class Antibody {
+        constructor(x, y) {
+            this.x = x;
+            this.y = y;
+            // Finn nærmeste bakterie å sikte på
+            let target = getNearestBacteria({x, y});
+            if (target) {
+                let angle = Math.atan2(target.y - y, target.x - x);
+                this.vx = Math.cos(angle) * 5;
+                this.vy = Math.sin(angle) * 5;
+            } else {
+                this.vx = 2; this.vy = 2;
+            }
+        }
+
+        draw() {
+            ctx.fillStyle = 'white';
+            ctx.fillRect(this.x, this.y, 4, 4);
+        }
+
+        update() {
+            this.x += this.vx;
+            this.y += this.vy;
+        }
+    }
+
+    // --- HJELPEFUNKSJONER ---
+
+    function getNearestBacteria(entity) {
+        let nearest = null;
+        let minDist = 9999;
+        bacteria.forEach(b => {
+            let dist = Math.hypot(entity.x - b.x, entity.y - b.y);
+            if (dist < minDist) {
+                minDist = dist;
+                nearest = b;
+            }
+        });
+        return nearest;
+    }
+
+    function moveTo(entity, targetX, targetY, speed) {
+        let dx = targetX - entity.x;
+        let dy = targetY - entity.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist > 0) {
+            entity.x += (dx / dist) * speed;
+            entity.y += (dy / dist) * speed;
+        }
+    }
+
+    function selectCell(type) {
+        selectedType = type;
+        document.body.style.cursor = "crosshair";
+    }
+
+    // --- GAME LOOP & TEGNING ---
+
+    function drawBackground() {
+        // Tegn blodårer (Skjematisk)
+        ctx.strokeStyle = '#c0392b'; // Mørk rød
+        ctx.lineWidth = 40;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        // En stor sløyfe
+        ctx.moveTo(100, 100);
+        ctx.lineTo(700, 100);
+        ctx.lineTo(700, 500);
+        ctx.lineTo(100, 500);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Tegn Lymfesystem (tynnere, grønn)
+        ctx.strokeStyle = 'rgba(46, 204, 113, 0.4)';
+        ctx.lineWidth = 15;
+        ctx.beginPath();
+        ctx.moveTo(350, 100); // Starter ved brissel
+        ctx.lineTo(600, 400); // Til lymfeknute
+        ctx.lineTo(150, 350); // Til milt
+        ctx.stroke();
+
+        // Tegn Organer
+        // Brissel
+        ctx.fillStyle = organs.brissel.color;
+        ctx.fillRect(organs.brissel.x, organs.brissel.y, organs.brissel.w, organs.brissel.h);
+        ctx.fillStyle = 'white';
+        ctx.fillText(organs.brissel.label, organs.brissel.x + 10, organs.brissel.y + 35);
+
+        // Milt
+        ctx.fillStyle = organs.milt.color;
+        ctx.beginPath();
+        ctx.arc(organs.milt.x, organs.milt.y, organs.milt.r, 0, Math.PI*2);
+        ctx.fill();
+        ctx.fillStyle = 'white';
+        ctx.fillText(organs.milt.label, organs.milt.x - 10, organs.milt.y + 5);
+
+        // Lymfeknute
+        ctx.fillStyle = organs.lymfeknute.color;
+        ctx.beginPath();
+        ctx.arc(organs.lymfeknute.x, organs.lymfeknute.y, organs.lymfeknute.r, 0, Math.PI*2);
+        ctx.fill();
+        ctx.fillText(organs.lymfeknute.label, organs.lymfeknute.x - 20, organs.lymfeknute.y + 5);
+    }
+
+    function update() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        drawBackground();
+
+        // Spawn bakterier
+        if (Math.random() < 0.01) bacteria.push(new Bacterium());
+
+        // Oppdater og tegn bakterier
+        for (let i = bacteria.length - 1; i >= 0; i--) {
+            let b = bacteria[i];
+            b.update();
+            b.draw();
+        }
+
+        // Oppdater og tegn immunceller
+        cells.forEach(cell => {
+            // Sjekk interaksjon
+            if (cell.type === 'Bcelle' && !cell.activated) {
+                // Hvis en bakterie er nær en B-celle, trenger den en T-hjelper for å aktiveres
+                // For demoen gjør vi det enkelt: Klikk på B-cellen for å gjøre den til Plasma (simulerer aktivering)
+            }
+            cell.update();
+            cell.draw();
+        });
+
+        // Oppdater antistoffer
+        for (let i = antibodies.length - 1; i >= 0; i--) {
+            let a = antibodies[i];
+            a.update();
+            a.draw();
+
+            // Kollisjon med bakterier
+            for (let j = bacteria.length - 1; j >= 0; j--) {
+                let b = bacteria[j];
+                let dist = Math.hypot(a.x - b.x, a.y - b.y);
+                if (dist < b.radius + 2) {
+                    // Treff! Fjern begge
+                    antibodies.splice(i, 1);
+                    bacteria.splice(j, 1);
+                    break; 
+                }
+            }
+        }
+        
+        requestAnimationFrame(update);
+    }
+
+    // Input håndtering (Spawne celler)
+    canvas.addEventListener('click', (e) => {
+        if (!selectedType) return;
+        
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+
+        // B-celler kan oppgraderes til Plasma hvis man klikker på dem igjen (simulert T-hjelp)
+        if (selectedType === 'Bcelle') {
+            // Sjekk om vi klikket på en eksisterende B-celle
+            let clickedCell = cells.find(c => Math.hypot(c.x - x, c.y - y) < 20 && c.type === 'Bcelle');
+            if (clickedCell) {
+                clickedCell.type = 'Plasma';
+                clickedCell.color = '#e67e22'; // Bytt til oransje
+                return;
+            }
+        }
+
+        cells.push(new Cell(x, y, selectedType));
+    });
+
+    // Start spillet
+    update();
+
+</script>
+</body>
+</html>
